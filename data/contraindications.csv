@@ -1,0 +1,5 @@
+medIdA,medIdB,reason
+MED-002,MED-005,Duplicate NSAID gastrointestinal bleeding risk
+MED-004,MED-005,Anticoagulant + Aspirin severe hemorrhage risk
+MED-006,MED-007,Concurrent opioid respiratory depression risk
+MED-007,MED-008,Severe hemodynamic interaction requiring stabilization
