@@ -3,16 +3,26 @@ package engines;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.PriorityQueue;
+import models.DispenseRequest;
+import models.DispenseResult;
 import models.Doctor;
+import models.Medication;
 import models.Patient;
+import models.PrescriptionRecord;
+import pharmacy.MockPharmacyService;
+import pharmacy.PharmacyService;
 import structures.BTree;
 
 /**
  * Core discrete-time simulation engine for Nota Hospital.
  * Manages patient arrivals, PriorityQueue triage, critical-state escalation,
- * doctor shift schedules, and skill-based treatment durations.
+ * doctor shift schedules, pharmacy medication withdrawals, RBAC escalation,
+ * and out-of-stock fallback delays.
  */
 public class SimulationEngine {
     private int currentTick = 0;
@@ -21,7 +31,11 @@ public class SimulationEngine {
     private final BTree<Patient> patientTree = new BTree<>(3);
     private final BTree<Doctor> doctorTree = new BTree<>(3);
 
+    // Decoupled central pharmacy service (inventory, RBAC, contraindications, hash-chained audit log)
+    private final PharmacyService pharmacyService;
+
     // Master collections for tracking simulation state across ticks
+    private final List<Patient> allRegisteredPatients = new ArrayList<>();
     private final List<Patient> scheduledArrivals = new ArrayList<>();
     private final List<Patient> activePatients = new ArrayList<>();
     private final List<Patient> dischargedPatients = new ArrayList<>();
@@ -37,6 +51,11 @@ public class SimulationEngine {
     );
 
     public SimulationEngine() {
+        this(new MockPharmacyService());
+    }
+
+    public SimulationEngine(PharmacyService pharmacyService) {
+        this.pharmacyService = pharmacyService;
         try {
             loadDatasets("data/patients.csv", "data/doctors.csv");
         } catch (IOException e) {
@@ -70,13 +89,14 @@ public class SimulationEngine {
         registerPatient(new Patient("Alex Rivera", 22, "2004-07-19", 6, 4, 1));
         registerPatient(new Patient("Sam Patel", 61, "1965-01-30", 8, 2, 3));
 
-        registerDoctor(new Doctor("Dr. House", 50, "1976-06-11", 5, 0, 8));
+        registerDoctor(new Doctor("Dr. House", 50, "1976-06-11", 9, 0, 8));
         registerDoctor(new Doctor("Dr. Cuddy", 44, "1982-09-15", 3, 0, 8));
-        registerDoctor(new Doctor("Dr. Wilson", 46, "1980-04-02", 4, 6, 16));
+        registerDoctor(new Doctor("Dr. Wilson", 46, "1980-04-02", 5, 6, 16));
     }
 
     public void clearAllData() {
         currentTick = 0;
+        allRegisteredPatients.clear();
         scheduledArrivals.clear();
         waitingQueue.clear();
         activePatients.clear();
@@ -87,6 +107,7 @@ public class SimulationEngine {
 
     public void registerPatient(Patient p) {
         patientTree.insert(p);
+        allRegisteredPatients.add(p);
         if (p.arrivalTick <= currentTick && !p.isBeingSeen && !p.isDischarged) {
             waitingQueue.offer(p);
         } else if (!p.isBeingSeen && !p.isDischarged) {
@@ -107,16 +128,19 @@ public class SimulationEngine {
         tickEventLog.clear();
         tickEventLog.add("=== Tick " + currentTick + " ===");
 
-        // 1. Progress active treatments and discharge finished patients
+        // 1. Trigger scheduled pharmacy inventory restock cycles
+        pharmacyService.processRestockTick(currentTick);
+
+        // 2. Progress active treatments and discharge finished patients
         processActiveTreatments();
 
-        // 2. Admit all patients arriving at this tick (supports simultaneous arrivals)
+        // 3. Admit all patients arriving at this tick (supports simultaneous arrivals)
         processArrivals();
 
-        // 3. Increment wait times for queued patients and escalate to Critical (10) if overdue
+        // 4. Increment wait times for queued patients and escalate to Critical (10) if overdue
         updateWaitingPatientsAndEscalate();
 
-        // 4. Assign available on-shift doctors to the highest-priority waiting patients
+        // 5. Assign available on-shift doctors and withdraw required medications
         assignDoctorsToPatients();
     }
 
@@ -154,7 +178,6 @@ public class SimulationEngine {
     }
 
     private void updateWaitingPatientsAndEscalate() {
-        // Drain and re-insert into PriorityQueue so heap ordering updates after priority changes
         List<Patient> stillWaiting = new ArrayList<>();
         while (!waitingQueue.isEmpty()) {
             Patient p = waitingQueue.poll();
@@ -187,15 +210,119 @@ public class SimulationEngine {
             Patient nextPatient = waitingQueue.poll();
             int duration = calculateTreatmentTicks(nextPatient, doc);
 
+            // Attempt pharmacy withdrawal for patient's condition and adjust duration on delays
+            duration += administerMedicationWithEscalation(doc, nextPatient);
+
             nextPatient.isBeingSeen = true;
             doc.isBusy = true;
             doc.remainingTreatmentTicks = duration;
             doc.currentPatientKey = nextPatient.getKey();
             activePatients.add(nextPatient);
 
-            tickEventLog.add("ASSIGNED: " + doc.name + " (Skill " + doc.skillLevel + ") -> "
+            tickEventLog.add("ASSIGNED: " + doc.name + " (" + doc.role.name() + ") -> "
                     + nextPatient.name + " (Cond " + nextPatient.conditionLevel + ", " + duration + " ticks)");
         }
+    }
+
+    /**
+     * Requests a condition-appropriate medication from {@link PharmacyService}, enforcing
+     * per-patient cooldowns, escalating RBAC clearance denials to senior on-shift doctors,
+     * and returning extra treatment delay ticks if a drug is out of stock or blocked.
+     */
+    private int administerMedicationWithEscalation(Doctor primaryDoc, Patient patient) {
+        Optional<Medication> medOpt = pharmacyService.findMedicationForCondition(patient.conditionLevel);
+        if (medOpt.isEmpty()) {
+            return 0;
+        }
+
+        Medication targetMed = medOpt.get();
+
+        // Enforce doubly-linked-list dosing cooldown to prevent double-dosing
+        if (patient.hasActiveCooldown(targetMed.getId(), currentTick)) {
+            tickEventLog.add("COOLDOWN SKIP: " + patient.name + " already has active dose of " + targetMed.getName());
+            return 0;
+        }
+
+        DispenseRequest initialReq = new DispenseRequest(
+                primaryDoc.name,
+                primaryDoc.role,
+                patient.name,
+                patient.conditionLevel,
+                patient.getActiveMedicationIds(currentTick),
+                targetMed.getId(),
+                currentTick);
+
+        DispenseResult result = pharmacyService.requestMedication(initialReq);
+        if (result.isApproved()) {
+            recordDispensedMedication(patient, result.getDispensedMedication(), primaryDoc);
+            return 0;
+        }
+
+        String reason = result.getFailureReason();
+
+        // Handle RBAC denial by escalating to an authorized senior doctor on shift
+        if ("INSUFFICIENT_CLEARANCE".equals(reason)) {
+            Optional<Doctor> seniorOpt = findSeniorDoctorOnShift(primaryDoc);
+            if (seniorOpt.isPresent()) {
+                Doctor senior = seniorOpt.get();
+                tickEventLog.add("RBAC ESCALATION: " + primaryDoc.name + " (" + primaryDoc.role.name()
+                        + ") denied " + targetMed.getName() + " -> escalating to " + senior.name);
+
+                DispenseRequest escalatedReq = new DispenseRequest(
+                        senior.name,
+                        senior.role,
+                        patient.name,
+                        patient.conditionLevel,
+                        patient.getActiveMedicationIds(currentTick),
+                        targetMed.getId(),
+                        currentTick);
+
+                DispenseResult escalatedResult = pharmacyService.requestMedication(escalatedReq);
+                if (escalatedResult.isApproved()) {
+                    recordDispensedMedication(patient, escalatedResult.getDispensedMedication(), senior);
+                    return 0;
+                }
+                reason = escalatedResult.getFailureReason();
+            } else {
+                tickEventLog.add("ESCALATION DELAY: No senior doctor on shift to authorize "
+                        + targetMed.getName() + " (+1 tick)");
+                return 1;
+            }
+        }
+
+        // Out-of-stock or contraindication fallback delay
+        if ("OUT_OF_STOCK".equals(reason)) {
+            tickEventLog.add("STOCK FALLBACK: " + targetMed.getName() + " out of stock for "
+                    + patient.name + " (+2 ticks)");
+            return 2;
+        }
+
+        tickEventLog.add("RX BLOCKED (" + reason + "): " + targetMed.getName() + " for "
+                + patient.name + " (+1 tick)");
+        return 1;
+    }
+
+    private void recordDispensedMedication(Patient patient, Medication med, Doctor dispenser) {
+        if (med == null) return;
+        PrescriptionRecord record = new PrescriptionRecord(
+                med.getId(),
+                med.getName(),
+                med.getDosage(),
+                dispenser.name,
+                dispenser.role,
+                currentTick,
+                med.getCooldownTicks());
+        patient.addPrescription(record);
+        tickEventLog.add("DISPENSED: " + med.getName() + " (" + med.getDosage() + ") to "
+                + patient.name + " by " + dispenser.name);
+    }
+
+    private Optional<Doctor> findSeniorDoctorOnShift(Doctor juniorDoc) {
+        return allDoctors.stream()
+                .filter(d -> isDoctorOnShift(d, currentTick))
+                .filter(d -> d.role.ordinal() > juniorDoc.role.ordinal())
+                .max(Comparator.comparingInt((Doctor d) -> d.role.ordinal())
+                        .thenComparingInt(d -> d.skillLevel));
     }
 
     /**
@@ -228,7 +355,20 @@ public class SimulationEngine {
         return null;
     }
 
-    // --- Public Getters & B-Tree Lookup API for UI ---
+    // --- Public Getters, Pharmacy Accessor & B-Tree Lookup API for UI ---
+
+    public PharmacyService getPharmacyService() {
+        return pharmacyService;
+    }
+
+    /** Returns every registered patient's unique key mapped to their LinkedList Rx timeline. */
+    public Map<String, List<PrescriptionRecord>> getAllPatientTimelines() {
+        Map<String, List<PrescriptionRecord>> timelines = new LinkedHashMap<>();
+        for (Patient p : allRegisteredPatients) {
+            timelines.put(p.getKey(), p.getPrescriptionHistory());
+        }
+        return timelines;
+    }
 
     public int getCurrentTick() {
         return currentTick;
