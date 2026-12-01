@@ -1,44 +1,90 @@
-# CS 201 Project 3 — Nota Hospital Simulation
+# CS 201 Project 4 — Nota Hospital Simulation
 
-## 1. How the Simulation Works
+## Build & Execution (`Makefile`)
 
-### Architecture & Data Structures
-Our hospital simulation advances in discrete time steps (`ticks`) triggered manually by a button press in the JavaFX UI. All registered `Patient` and `Doctor` records are indexed in custom **B-Trees** keyed by a composite identifier (`name|age|dob`) so records remain unique even when two patients share the same name and age, while supporting $O(\log_t n)$ lookups.
+### Prerequisites
+- Java 17+ (`javac`, `java`)
+- JavaFX SDK (configured via `JAVAFX_LIB` in the `Makefile` or passed on the command line)
 
-To determine treatment order, waiting patients are stored in a Java **`PriorityQueue`** ordered by:
-1. **Condition Severity (`conditionLevel` descending):** Critical patients (`10`) are always triaged ahead of lower-severity patients (`0`–`9`).
-2. **Time Remaining Before Critical (`criticalTimeLimit - timeWaited` ascending):** Among equally severe patients, whoever is closest to deteriorating into a critical state is treated first.
-3. **Arrival Order (`arrivalTick` ascending):** First-in, first-out tie-breaking.
+### Commands
+```bash
+# Compile all source files into bin/
+make JAVAFX_LIB="C:/javafx-sdk-27.0.1.1/lib"
 
-### Step-by-Step Tick Lifecycle
-Each call to `stepTime()` executes four phases in order:
-1. **Treatment Progression & Discharge:** Active doctors decrement `remainingTreatmentTicks`. When a treatment finishes (`0` ticks left), the patient's condition is restored to `0` (healthy), they move to the discharged list, and the doctor becomes available.
-2. **Simultaneous Arrivals:** Every patient whose `arrivalTick` matches `currentTick` enters the waiting `PriorityQueue` simultaneously.
-3. **Wait Tracking & Critical Escalation:** Each waiting patient's `timeWaited` increments by `1`. If `timeWaited >= criticalTimeLimit`, their `conditionLevel` immediately escalates to `10` (critical) and the priority queue re-heapifies so they jump to the front of triage.
-4. **Shift Enforcement & Doctor Assignment:** The engine filters for doctors who are not busy and whose shift (`[shiftStart, shiftEnd)`) covers `currentTick`. Available doctors are paired with the highest-priority waiting patients, with treatment duration computed as $\lceil \text{conditionLevel} / \text{skillLevel} \rceil$ ticks (higher-skill doctors treat patients faster).
+# Launch the JavaFX Hospital & Pharmacy Simulation GUI
+make run JAVAFX_LIB="C:/javafx-sdk-27.0.1.1/lib"
 
-### Walkthrough Example (Default CSV Dataset)
-- **Tick 0:** `Jane Smith (Cond 9, Limit 2)`, `John Doe (DOB 1996-05-12, Cond 7, Limit 5)`, and `John Doe (DOB 1996-11-03, Cond 4, Limit 8)` are queued. `Dr. Baker (Skill 5)` and `Dr. Cook (Skill 4)` are on shift (`0–12`).
-- **Tick 1:** `James Wilson (Cond 8)` and `Maria Garcia (Cond 6)` arrive simultaneously. Triage ranks `Jane Smith (9)` and `James Wilson (8)` at the top. `Dr. Baker` takes `Jane Smith` for $\lceil 9/5 \rceil = 2$ ticks, and `Dr. Cook` takes `James Wilson` for $\lceil 8/4 \rceil = 2$ ticks.
-- **Tick 2:** `Dr. Evans (Skill 3, Shift 2–16)` starts his shift and immediately takes `John Doe (1996-05-12, Cond 7)` for $\lceil 7/3 \rceil = 3$ ticks.
-- **Tick 3–4:** `Dr. Baker` and `Dr. Cook` discharge `Jane Smith` and `James Wilson` at `Cond 0`. At Tick 4, `Michael Taylor` arrives with `Cond 9` and `Limit 1`, immediately escalating to `Cond 10` (critical) and jumping to the front of the waiting queue.
+# Run automated verification tests (RBAC, stock depletion/restock, SHA-256 audit integrity)
+make test JAVAFX_LIB="C:/javafx-sdk-27.0.1.1/lib"
 
-### Visual Component
-The JavaFX interface (`ui.Main`) provides a four-panel live dashboard alongside a top control bar and bottom B-Tree search bar:
-- **Top Control Bar:** Displays `Current Tick`, a **Next Tick (+1)** button to advance the simulation step-by-step, and a **Reload CSV Datasets** button to reset and reload `data/patients.csv` and `data/doctors.csv`.
-- **Four-Panel Dashboard:** Displays **Waiting Queue (Priority Triage Order)**, **Active Treatments (Being Seen)**, **On-Shift Doctors** (showing shift windows and `[Available]`/`[Busy]` status), and **Tick Event Log & Discharged Patients**.
-- **B-Tree Record Lookup Bar:** Queries the underlying `Patient` and `Doctor` B-Trees directly by composite key (`Name`, `Age`, and `DOB`) and validates malformed inputs.
+# Remove compiled artifacts
+make clean
+```
 
 ---
 
-## 2. B-Tree Minimum Degree ($t$)
-We chose a minimum degree of t = 3 because it allows each node to hold up to five records and have up to six children. Storing multiple records per node helps keep the B-tree shorter as the patient and doctor datasets grow, while the small node size makes searching within each node and understanding splits straightforward. For our project’s relatively small datasets, this provides a practical balance between tree height and the number of records examined within each node.
+## 1. How the New Simulation Works & New Components
+
+### Overview & Updated Tick Lifecycle
+Project 4 extends our discrete-time Nota Hospital simulation with a centralized **Pharmacy Inventory & Contraindication System**, **Role-Based Access Control (RBAC)** with senior-staff escalation, a **SHA-256 Hash-Chained Audit Trail**, **Per-Patient Doubly Linked List Prescription Timelines**, and an interactive **JavaFX Pharmacy & Custody Inspector**.
+
+All registered `Patient` and `Doctor` records remain indexed in custom **B-Trees** ($t = 3$) keyed by a composite identifier (`name|age|dob`) for $O(\log_t n)$ lookups, while waiting patients are triaged via a **`PriorityQueue`** ordered by condition severity (`10` = critical), remaining time before critical escalation, and arrival tick.
+
+Each press of **Next Tick (+1)** (`SimulationEngine.stepTime()`) executes five phases in order:
+1. **Scheduled Pharmacy Restocks:** `PharmacyManager.processRestockTick(currentTick)` checks depleted medications and replenishes stock once their restock cooldown expires.
+2. **Treatment Progression & Discharge:** Active doctors decrement `remainingTreatmentTicks`. Completed patients are restored to `conditionLevel = 0` (healthy) and discharged.
+3. **Simultaneous Arrivals:** Patients whose `arrivalTick` matches `currentTick` enter the triage `PriorityQueue`.
+4. **Wait Tracking & Critical Escalation:** Queued patients increment `timeWaited`; any patient reaching `criticalTimeLimit` escalates to `conditionLevel = 10` and re-heapifies to the front of triage.
+5. **Shift Enforcement, Doctor Assignment & Medication Dispensing:** Available on-shift doctors (`[shiftStart, shiftEnd)`) are paired with the highest-priority waiting patients (`baseDuration` $= \lceil \text{conditionLevel} / \text{skillLevel} \rceil$). Before treatment begins, the assigned doctor queries the pharmacy for a condition-matched medication, triggering RBAC clearance checks, contraindication validation, dosing cooldown checks, or fallback treatment delays if blocked.
 
 ---
 
-## 3. Team Member Contributions
-> **Team Roster Note:** Our original third team member dropped the course during development. All remaining UI, UML, and integration deliverables were absorbed and completed by Martin Devanathan.
+### New Project 4 Components & Data Structures
 
-- **Martin Devanathan (`feat/sim-engine`, `feat/ui-docs`):** Designed the initial project architecture, shared data models (`Patient`, `Doctor`), and `Makefile`; implemented `SimulationEngine` (`PriorityQueue` triage, simultaneous arrivals, critical-state escalation, doctor shift enforcement, and skill-based treatment durations); built the JavaFX graphical dashboard and B-Tree search interface (`ui.Main`); created the UML Class Diagram (`docs/uml_diagram.md`); and authored Report Question 1.
-- **Ashton (`feat/btree-data`):** Implemented the custom generic `BTree` and `BTreeNode` structures with node splitting and composite-key search, built `DatasetLoader` and the CSV datasets (`data/patients.csv`, `data/doctors.csv`), and authored Report Question 2.
-- **Note on Commit History:** Core simulation and UI modules were implemented and tested locally in focused working sessions, then staged and pushed as separate commits by logical component (`feat`, `fix`, `docs`) to keep the repository history clean and reviewable.
+#### 1. Central Pharmacy Inventory & Contraindication Engine (`pharmacy.PharmacyManager`)
+Manages medication stock loaded from `data/medications.csv` and drug interaction pairs loaded from `data/contraindications.csv`:
+- **Medication Lookup & Deduction (`HashMap<String, Medication>`):** Maps medication IDs (e.g., `MED-006`) to stock records for $O(1)$ average-time lookup and inventory deduction during treatment.
+- **Low-Stock Priority Alerts (`PriorityQueue<Medication>`):** Orders medications at or below their `restockThreshold` in a min-heap by remaining `quantity` so the most critically depleted drugs appear first in restock alerts.
+- **Drug Contraindication Graph (`HashMap<String, HashSet<String>>`):** Stores bidirectional incompatible drug pairs in hash sets, allowing $O(1)$ validation against a patient's currently active medications before dispensing.
+- **Out-of-Stock Fallback Delays:** If a required medication has `quantity == 0`, `SimulationEngine` logs `STOCK FALLBACK` and adds `+2` ticks to the patient's treatment duration while scheduling a restock cycle.
+
+#### 2. Role-Based Permission & Access Control System (`models.Role`, `models.ClearanceLevel`)
+Classifies hospital staff into three clearance tiers derived from `Doctor.skillLevel` (`NURSE_RESIDENT` for skills 1–3, `ATTENDING` for skills 4–7, `CHIEF_PHARMACIST` for skills 8+) and classifies medications into three restriction tiers (`OTC`, `STANDARD_RX`, `RESTRICTED_NARCOTIC`):
+- **Permission Matrix (`EnumMap<Role, EnumSet<ClearanceLevel>>`):** Uses bit-vector `EnumSet` permissions for constant-time $O(1)$ authorization checks whenever staff submit a `DispenseRequest`.
+- **Automatic Senior-Doctor Escalation:** When a junior doctor is denied with `INSUFFICIENT_CLEARANCE` (e.g., an `ATTENDING` requesting `Morphine Sulfate` or `Epinephrine`), `SimulationEngine` searches on-shift staff for a higher-ranking authorized doctor (`CHIEF_PHARMACIST`) and re-submits the request under their credentials. If no authorized senior doctor is on shift, a `+1` tick escalation delay is applied.
+
+#### 3. Tamper-Evident Chain-of-Custody Audit Log (`models.AuditEntry`, `PharmacyManager`)
+- **Hash-Chained Append-Only Log (`ArrayList<AuditEntry>`):** Records every approved and denied pharmacy request in $O(1)$ amortized time with tick number, staff member, role, patient, medication, decision reason, previous digest (`prevHash`), and current SHA-256 digest (`entryHash`).
+- **Cryptographic Integrity Verification (`verifyAuditIntegrity()`):** Recomputes length-prefixed SHA-256 hashes from the genesis block (`0` $\times 64$) through the latest entry so any retroactive tampering breaks the chain and flags `TAMPERED` in the UI.
+
+#### 4. Per-Patient Prescription Timeline (`models.PrescriptionRecord`, `models.Patient`)
+- **Chronological Doubly Linked List (`LinkedList<PrescriptionRecord>`):** Each `Patient` maintains a doubly linked list of administered medications (`addLast` in $O(1)$ time).
+- **Dosing Cooldown & Double-Dose Prevention:** Before dispensing, `Patient.hasActiveCooldown(...)` traverses recent records backward from the tail (`descendingIterator()`) to verify that the medication's `cooldownTicks` window has elapsed, preventing duplicate dosing and feeding active drug IDs into the contraindication checker.
+
+#### 5. Updated Visual Component (`ui.Main` & `ui.PharmacyInspectorPane`)
+The JavaFX interface embeds a vertical `SplitPane` pairing the four-panel triage dashboard (`Waiting Queue`, `Active Treatments`, `On-Shift Doctors & RBAC Clearance`, and `Tick Event Log & Discharged Patients`) with a three-tab **Pharmacy & Custody Inspector**:
+- **Pharmacy Inventory & Alerts Tab:** Displays live min-heap `[LOW STOCK]` priority alerts above the full catalog of stock counts, clearance tiers, cooldowns, and condition ranges.
+- **Chain-of-Custody Audit Log Tab:** Displays chronological SHA-256 hashed transactions with a live `Chain Integrity: VERIFIED` status badge, a `Denied Only` filter dropdown, and real-time search by staff, patient, drug, or denial reason.
+- **Patient Rx History Tab:** Inspects any patient's `LinkedList<PrescriptionRecord>` timeline and remaining dosing cooldown ticks (and syncs automatically when a patient is found via the bottom **B-Tree Record Lookup** bar).
+
+### End-to-End Walkthrough Example (Project 4)
+- **Tick 1:** `Jane Smith (Cond 9)` and `James Wilson (Cond 8)` are assigned to `Dr. Baker (CHIEF_PHARMACIST, Skill 9)` and `Dr. Cook (ATTENDING, Skill 4)`. `Dr. Baker` directly dispenses `Morphine Sulfate (10mg)` to `Jane Smith` (`MED-006` drops from `3` to `2`, triggering a `[LOW STOCK]` alert). `Dr. Cook` is denied `Morphine Sulfate` (`INSUFFICIENT_CLEARANCE`), escalating to `Dr. Baker` to approve the dose (`MED-006` drops to `1`).
+- **Tick 2:** `Dr. Evans (NURSE_RESIDENT, Skill 3)` takes `John Doe (Cond 7)` and escalates `Morphine Sulfate` to `Dr. Baker`, depleting `MED-006` to `0` (`OUT_OF_STOCK` for subsequent requests until its 5-tick restock cycle completes).
+- **Audit & Cooldown Tracking:** All denial and escalation entries appear in **Chain-of-Custody Audit Log** with verified SHA-256 digests, while `Jane Smith`'s **Patient Rx History** records `[Tick 1] Morphine Sulfate (10mg) | ACTIVE COOLDOWN`.
+
+---
+
+## B-Tree Minimum Degree ($t$)
+We chose a minimum degree of $t = 3$ because it allows each node to hold up to $2t - 1 = 5$ records and up to $2t = 6$ children. Storing multiple composite-key records (`name|age|dob`) per node keeps tree height shallow as patient and doctor datasets grow while keeping intra-node searches and node splits straightforward.
+
+---
+
+## 2. Team Member Contributions
+> **Team Roster Note:** Our original third team member dropped the course during Project 3. All Project 3 and Project 4 architecture, backend, UI, dataset, and documentation deliverables were completed by Martin Devanathan and Ashton Ivy.
+
+- **Martin Devanathan (`feat/sim-patient-ui`, `dev`, `main`):**
+  - **Project 4:** Designed the Project 4 architecture and shared `PharmacyService` interface contract (`PharmacyService`, `DispenseRequest`, `DispenseResult`, `Role`, `ClearanceLevel`, `Medication`, `AuditEntry`); implemented `PrescriptionRecord` and the per-patient doubly linked list (`LinkedList<PrescriptionRecord>`) cooldown/double-dose tracker in `Patient`; mapped `Doctor` skill levels to RBAC `Role` tiers; integrated pharmacy dispensing, senior-doctor RBAC escalation, out-of-stock fallback delays, and restock ticks into `SimulationEngine`; built the three-tab JavaFX `PharmacyInspectorPane` and integrated it into `Main` with B-Tree patient lookup synchronization; merged feature branches, updated the UML Class Diagram (`docs/uml_diagram.md`), and authored the Project 4 report.
+  - **Project 3:** Designed the core architecture, `Patient`/`Doctor` models, `Makefile`, `SimulationEngine` (`PriorityQueue` triage, critical escalation, shifts), initial JavaFX dashboard, and UML diagram.
+- **Ashton Ivy (`feat/pharmacy-rbac-audit`):**
+  - **Project 4:** Implemented `PharmacyManager` using `HashMap<String, Medication>` for $O(1)$ stock management, a min-heap `PriorityQueue<Medication>` for low-stock restock prioritization, and cooldown-based restock scheduling; built the $O(1)$ `HashMap<String, HashSet<String>>` drug contraindication graph and `EnumMap<Role, EnumSet<ClearanceLevel>>` RBAC permission matrix; implemented the length-prefixed SHA-256 hash-chained `ArrayList<AuditEntry>` custody log and `verifyAuditIntegrity()`; created and calibrated the pharmacy CSV datasets (`data/medications.csv`, `data/contraindications.csv`), updated `data/doctors.csv` clearance levels, and built `SmokeTest` verification cases.
+  - **Project 3:** Implemented the generic `BTree` and `BTreeNode` data structures with node splitting and composite-key search, built `DatasetLoader` and initial patient/doctor CSV datasets, and authored the B-Tree design analysis.

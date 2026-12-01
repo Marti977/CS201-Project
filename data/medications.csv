@@ -1,0 +1,9 @@
+id,name,dosage,clearanceLevel,quantity,restockThreshold,restockAmount,cooldownTicks,minCondition,maxCondition
+MED-001,Acetaminophen,500mg,OTC,6,4,10,2,1,2
+MED-002,Ibuprofen,400mg,OTC,5,3,10,2,2,3
+MED-003,Amoxicillin,500mg,STANDARD_RX,4,3,8,4,4,5
+MED-004,Warfarin,5mg,STANDARD_RX,4,2,8,4,5,6
+MED-005,Aspirin Cardio,325mg,STANDARD_RX,5,3,8,3,4,6
+MED-006,Morphine Sulfate,10mg,RESTRICTED_NARCOTIC,3,2,6,5,7,8
+MED-007,Fentanyl IV,50mcg,RESTRICTED_NARCOTIC,3,2,6,5,8,9
+MED-008,Epinephrine,1mg,RESTRICTED_NARCOTIC,3,2,6,5,9,10

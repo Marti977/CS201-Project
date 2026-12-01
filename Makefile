@@ -18,5 +18,9 @@ all:
 run: all
 	$(JAVA) $(FX_FLAGS) -cp bin ui.Main
 
+test: all
+	$(JAVAC) -cp bin -d bin test/SmokeTest.java
+	$(JAVA) -ea -cp bin SmokeTest
+
 clean:
 	rm -rf bin

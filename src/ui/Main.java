@@ -4,6 +4,7 @@ import engines.SimulationEngine;
 import java.io.IOException;
 import javafx.application.Application;
 import javafx.geometry.Insets;
+import javafx.geometry.Orientation;
 import javafx.geometry.Pos;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
@@ -11,6 +12,7 @@ import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
 import javafx.scene.control.Separator;
+import javafx.scene.control.SplitPane;
 import javafx.scene.control.TextField;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.GridPane;
@@ -24,7 +26,7 @@ import models.Patient;
 /**
  * JavaFX graphical interface for the Nota Hospital Simulation.
  * Displays real-time triage queues, active treatments, on-shift doctors,
- * tick event logs, and O(log_t n) B-Tree record lookups.
+ * tick event logs, O(log_t n) B-Tree lookups, and the Pharmacy & Custody Inspector.
  */
 public class Main extends Application {
     private final SimulationEngine engine = new SimulationEngine();
@@ -35,6 +37,7 @@ public class Main extends Application {
     private final ListView<String> doctorList = new ListView<>();
     private final ListView<String> eventAndDischargedList = new ListView<>();
     private final Label searchResultLabel = new Label("Enter Name, Age, and DOB to query the B-Tree.");
+    private final PharmacyInspectorPane pharmacyInspector = new PharmacyInspectorPane(engine.getPharmacyService());
 
     @Override
     public void start(Stage primaryStage) {
@@ -42,14 +45,19 @@ public class Main extends Application {
         root.setPadding(new Insets(14));
         root.setStyle("-fx-background-color: #f4f6f9;");
 
+        SplitPane centerSplit = new SplitPane();
+        centerSplit.setOrientation(Orientation.VERTICAL);
+        centerSplit.getItems().addAll(buildDashboardGrid(), pharmacyInspector);
+        centerSplit.setDividerPositions(0.54);
+
         root.setTop(buildTopBar());
-        root.setCenter(buildDashboardGrid());
+        root.setCenter(centerSplit);
         root.setBottom(buildLookupBar());
 
         refreshUI();
 
-        Scene scene = new Scene(root, 1080, 720);
-        primaryStage.setTitle("Nota Hospital — Triage & Resource Simulation");
+        Scene scene = new Scene(root, 1240, 840);
+        primaryStage.setTitle("Nota Hospital — Triage, Pharmacy & Custody Simulation");
         primaryStage.setScene(scene);
         primaryStage.show();
     }
@@ -92,12 +100,13 @@ public class Main extends Application {
 
     private GridPane buildDashboardGrid() {
         GridPane grid = new GridPane();
-        grid.setHgap(14);
-        grid.setVgap(14);
+        grid.setHgap(12);
+        grid.setVgap(12);
+        grid.setPadding(new Insets(0, 0, 8, 0));
 
         VBox waitingBox = wrapPanel("Waiting Queue (Priority Triage Order)", waitingList);
         VBox activeBox = wrapPanel("Active Treatments (Being Seen)", activeList);
-        VBox doctorBox = wrapPanel("On-Shift Doctors", doctorList);
+        VBox doctorBox = wrapPanel("On-Shift Doctors & RBAC Clearance", doctorList);
         VBox logBox = wrapPanel("Tick Event Log & Discharged Patients", eventAndDischargedList);
 
         GridPane.setHgrow(waitingBox, Priority.ALWAYS);
@@ -118,11 +127,11 @@ public class Main extends Application {
 
     private VBox wrapPanel(String heading, ListView<String> listView) {
         Label label = new Label(heading);
-        label.setStyle("-fx-font-size: 14px; -fx-font-weight: bold; -fx-text-fill: #334155;");
+        label.setStyle("-fx-font-size: 13px; -fx-font-weight: bold; -fx-text-fill: #334155;");
         VBox.setVgrow(listView, Priority.ALWAYS);
 
-        VBox box = new VBox(6, label, listView);
-        box.setPadding(new Insets(10));
+        VBox box = new VBox(5, label, listView);
+        box.setPadding(new Insets(8));
         box.setStyle("-fx-background-color: white; -fx-border-color: #cbd5e1; "
                 + "-fx-border-radius: 6; -fx-background-radius: 6;");
         return box;
@@ -130,7 +139,7 @@ public class Main extends Application {
 
     private VBox buildLookupBar() {
         Label lookupHeading = new Label("B-Tree Record Lookup (Composite Key: Name + Age + DOB)");
-        lookupHeading.setStyle("-fx-font-size: 14px; -fx-font-weight: bold; -fx-text-fill: #334155;");
+        lookupHeading.setStyle("-fx-font-size: 13px; -fx-font-weight: bold; -fx-text-fill: #334155;");
 
         ComboBox<String> typeBox = new ComboBox<>();
         typeBox.getItems().addAll("Patient", "Doctor");
@@ -163,9 +172,12 @@ public class Main extends Application {
                 int age = Integer.parseInt(ageField.getText().trim());
                 if ("Patient".equals(typeBox.getValue())) {
                     Patient found = engine.lookupPatient(name, age, dob);
-                    searchResultLabel.setText(found != null
-                            ? "FOUND PATIENT -> " + found
-                            : "No patient found matching (" + name + ", " + age + ", " + dob + ").");
+                    if (found != null) {
+                        searchResultLabel.setText("FOUND PATIENT -> " + found);
+                        pharmacyInspector.selectPatient(found.getKey());
+                    } else {
+                        searchResultLabel.setText("No patient found matching (" + name + ", " + age + ", " + dob + ").");
+                    }
                 } else {
                     Doctor found = engine.lookupDoctor(name, age, dob);
                     searchResultLabel.setText(found != null
@@ -182,8 +194,8 @@ public class Main extends Application {
         HBox controls = new HBox(10, typeBox, nameField, ageField, dobField, searchButton);
         controls.setAlignment(Pos.CENTER_LEFT);
 
-        VBox bottomBox = new VBox(8, new Separator(), lookupHeading, controls, searchResultLabel);
-        bottomBox.setPadding(new Insets(12, 0, 0, 0));
+        VBox bottomBox = new VBox(6, new Separator(), lookupHeading, controls, searchResultLabel);
+        bottomBox.setPadding(new Insets(10, 0, 0, 0));
         return bottomBox;
     }
 
@@ -213,6 +225,8 @@ public class Main extends Application {
                 eventAndDischargedList.getItems().add(p.toString());
             }
         }
+
+        pharmacyInspector.refresh(engine.getCurrentTick(), engine.getAllPatientTimelines());
     }
 
     public static void main(String[] args) {
