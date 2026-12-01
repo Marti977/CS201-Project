@@ -29,7 +29,6 @@ import models.Patient;
  * tick event logs, O(log_t n) B-Tree lookups, and the Pharmacy & Custody Inspector.
  */
 public class Main extends Application {
-    // Swap MockPharmacyService for PharmacyManager here after merging feat/pharmacy-rbac-audit
     private final SimulationEngine engine = new SimulationEngine();
 
     private final Label tickLabel = new Label("Current Tick: 0");

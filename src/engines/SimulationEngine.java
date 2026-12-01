@@ -14,7 +14,7 @@ import models.Doctor;
 import models.Medication;
 import models.Patient;
 import models.PrescriptionRecord;
-import pharmacy.MockPharmacyService;
+import pharmacy.PharmacyManager;
 import pharmacy.PharmacyService;
 import structures.BTree;
 
@@ -51,7 +51,7 @@ public class SimulationEngine {
     );
 
     public SimulationEngine() {
-        this(new MockPharmacyService());
+        this(new PharmacyManager());
     }
 
     public SimulationEngine(PharmacyService pharmacyService) {
